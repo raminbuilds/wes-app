@@ -5,3 +5,8 @@ dist/
 DerivedData/
 xcuserdata/
 .DS_Store
+
+# Local SweetPad configuration
+/buildServer.json
+# Xcode's generated project workspace
+/Wes.xcodeproj/project.xcworkspace/
