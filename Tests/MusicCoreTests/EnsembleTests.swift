@@ -1,5 +1,7 @@
 import XCTest
+#if SWIFT_PACKAGE
 @testable import MusicCore
+#endif
 
 final class EnsembleTests: XCTestCase {
     func testChartValidationAndBeatLookup() {
@@ -75,5 +77,21 @@ final class EnsembleTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(Mix.self,from:JSONEncoder().encode(mix)),mix)
         mix.strips[2].patch = -1
         XCTAssertFalse(mix.valid)
+    }
+}
+
+extension EnsembleTests {
+    func testBossaInterlockingParts() {
+        let chart = StandardChart(title:"Timing",bars:2,events:[.init(0,0,"maj7"),.init(4,5,"maj7")])
+        let band = BandArrangement(chart:chart,bars:0..<2,shift:0,groove:.bossa,bpm:120,countIn:false)
+        func slots(_ part:BandPart,_ pitch:Int? = nil)->[Int] {
+            let hits = band.notes.filter { $0.part == part && (pitch == nil || $0.pitch == pitch) }
+            return Set(hits.map { Int(($0.start*2).rounded()) }).sorted()
+        }
+        XCTAssertEqual(slots(.guitar),[0,3,6,9,11,14])
+        XCTAssertEqual(slots(.piano),[0,5,8,13])
+        XCTAssertEqual(slots(.drums,37),[0,3,6,10,13])
+        XCTAssertEqual(slots(.drums,36),slots(.bass))
+        XCTAssertEqual(BandPart.drums.patches[Groove.straight.defaultKit].program,0)
     }
 }

@@ -77,15 +77,21 @@ final class Training: ObservableObject {
         selection = choice
         record(correct: choice == question.answer)
     }
-    func observe(_ pitch: Pitch?) {
+    func observe(_ pitch: Pitch?, tolerance:Double = 20) {
         guard mode == .match, !matched, let pitch, pitch.midi == question.notes.first,
-              abs(pitch.cents) <= 20 else { matchStart = nil; return }
+              abs(pitch.cents) <= tolerance else { matchStart = nil; return }
         if let start = matchStart {
             if Date().timeIntervalSince(start) >= 0.5 {
                 matched = true
                 record(correct: true)
             }
         } else { matchStart = Date() }
+    }
+    func resetStatistics() {
+        correct = 0
+        attempts = 0
+        UserDefaults.standard.removeObject(forKey:"trainingCorrect")
+        UserDefaults.standard.removeObject(forKey:"trainingAttempts")
     }
     private func record(correct success: Bool) {
         attempts += 1

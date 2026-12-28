@@ -21,6 +21,7 @@ else
     cp "$binary_dir/Wes" "$app/Contents/MacOS/Wes"
 fi
 cp Resources/Info.plist "$app/Contents/Info.plist"
+cp LICENSE "$app/Contents/Resources/LICENSE"
 cp Resources/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 cp Resources/WesLogo.png Resources/GeneralUser-GS.sf2 Resources/GeneralUser-LICENSE.txt Resources/TinySoundFont-LICENSE.txt "$app/Contents/Resources/"
 /usr/bin/codesign --force --sign - --entitlements Resources/Audio.entitlements "$app"

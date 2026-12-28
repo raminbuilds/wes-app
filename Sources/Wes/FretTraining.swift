@@ -32,8 +32,9 @@ final class FretDrill: ObservableObject {
     }
     func begin() { step = 0; candidate = nil; since = nil; active = true }
     func stop() { active = false; candidate = nil; since = nil }
-    func observe(_ pitch: Pitch?) {
-        guard active, step < 2, let pitch, abs(pitch.cents) <= 25,
+    func resetStatistics() { completed = 0 }
+    func observe(_ pitch: Pitch?, tolerance: Double = 25) {
+        guard active, step < 2, let pitch, abs(pitch.cents) <= tolerance,
               pitch.midi == (step == 0 ? root : target) else {
             candidate = nil; since = nil; return
         }
@@ -165,13 +166,13 @@ struct FretTrainingView: View {
                             if drill.listenMode { playExample() }
                         }
                     }.buttonStyle(ActionStyle(prominent: true))
-                    Text("\(drill.completed) intervals completed").font(.system(size: 12)).foregroundStyle(Palette.muted)
+                    Text("\(drill.completed) intervals this session").font(.system(size: 12)).foregroundStyle(Palette.muted)
                 }
                 if let pitch = input.pitch {
                     Text("Detected \(Music.name(pitch.midi)) · \(Int(pitch.cents.rounded())) cents")
                         .font(.system(size: 13, design: .monospaced)).foregroundStyle(Palette.gold)
                 }
-                Text("Play single notes within 25 cents. Correct notes advance automatically. Use headphones when listening to examples.")
+                Text("Play single notes within ±\(Int(input.tolerance)) cents. Correct notes advance automatically. Use headphones when listening to examples.")
                     .font(.system(size: 12)).foregroundStyle(Palette.muted)
                 if !input.message.isEmpty {
                     Text(input.message).foregroundStyle(Palette.amber)

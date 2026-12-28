@@ -1,5 +1,7 @@
 import XCTest
+#if SWIFT_PACKAGE
 @testable import MusicCore
+#endif
 
 final class RehearsalTests:XCTestCase {
     func testBackingOnlyAndMelodyTiming() {
@@ -77,5 +79,25 @@ final class RehearsalTests:XCTestCase {
         XCTAssertTrue(Rehearsal(13).judge(take,gate:-55).passed)
         take.notes.append(Strike(28,61))
         XCTAssertFalse(Rehearsal(13).judge(take,gate:-55).passed)
+    }
+}
+
+extension RehearsalTests {
+    func testListeningEstimates() {
+        XCTAssertNil(ListeningEstimate.gate([]))
+        XCTAssertNil(ListeningEstimate.gate(Array(repeating:-21,count:40)))
+        XCTAssertEqual(ListeningEstimate.gate(Array(repeating:-63,count:39)+[-30]), -54)
+        XCTAssertEqual(ListeningEstimate.timing([40,42,45,42,46,190]),45)
+        XCTAssertNil(ListeningEstimate.timing([0,20,80,130,185]))
+    }
+    func testOnlyMonophonicMelody() {
+        XCTAssertFalse(HeadNote.isMelody([]))
+        XCTAssertFalse(HeadNote.isMelody([HeadNote(0,2,60),HeadNote(1,1,62)]))
+        XCTAssertTrue(HeadNote.isMelody([HeadNote(0,1.01,60),HeadNote(1,1,62)]))
+    }
+    func testConfidenceNeedsDefiningTones() {
+        let candidate = ChordCandidate(root:0,suffix:"7",bass:0,score:8)
+        XCTAssertEqual(ChordAnalysis(notes:[48,52,55],cents:[:],candidates:[candidate]).confidence,"Partial voicing")
+        XCTAssertEqual(ChordAnalysis(notes:[48,52,58],cents:[:],candidates:[candidate]).confidence,"Strong match")
     }
 }

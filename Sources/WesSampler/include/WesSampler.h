@@ -8,6 +8,7 @@ void ws_free(WSSynth *);
 int ws_patch(WSSynth *, int part, int bank, int program);
 void ws_gain(WSSynth *, int part, float gain, float pan);
 void ws_repeat(WSSynth *, int repeat);
+void ws_reference(WSSynth *, double hz);
 void ws_tempo(WSSynth *, int bpm);
 double ws_position(WSSynth *);
 int ws_play(WSSynth *, const WSEvent *events, int count, double start, double pickup, double length, int repeat, int bpm);

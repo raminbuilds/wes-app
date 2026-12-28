@@ -55,7 +55,7 @@ struct LockInView:View {
                 }
             }
             Text(item.goal).font(.callout).foregroundStyle(Palette.muted).fixedSize(horizontal:false,vertical:true)
-        }.onDisappear { coach.close() }
+        }.onChange(of:input.reference) { _ in coach.stop() }.onDisappear { coach.close() }
     }
 }
 
@@ -120,6 +120,7 @@ struct DrillDesk:View {
             DisclosureGroup("Listening settings") {
                 VStack(alignment:.leading) {
                     Text("Use headphones. Set the gate just above your quiet input. Positive latency correction moves detected notes earlier.").foregroundStyle(Palette.muted)
+                    ListeningCheck(input:input,coach:coach)
                     Slider(value:$coach.gate,in:-75 ... -24,step:1){ Text("Noise gate  \(Int(coach.gate)) dB") }
                     Slider(value:$coach.compensation,in:-80 ... 200,step:5){Text("Latency  \(Int(coach.compensation)) ms")}
                 }.padding(.top,9)
@@ -208,11 +209,91 @@ struct ReportPage:View {
             Text(l.code+"   "+l.title).font(.headline)
             if !report.summary.isEmpty { Text(report.summary).foregroundStyle(Palette.muted) }
             Marks(report:report,keys:bits)
+            let recent = coach.history(l.id)
+            if let last = recent.first {
+                Text(last.context+" · "+last.time.formatted(date:.abbreviated,time:.shortened)).font(.callout).foregroundStyle(Palette.muted)
+                if let prior = recent.dropFirst().first(where:{ $0.context == last.context }) {
+                    DisclosureGroup("Compare with "+prior.time.formatted(date:.abbreviated,time:.shortened)) {
+                        VStack(alignment:.leading) {
+                            Text(prior.report.summary)
+                            Text("Harmony \(prior.report.harmony)   ·   Swing \(prior.report.swing)   ·   Space \(prior.report.space)")
+                        }.frame(maxWidth:.infinity,alignment:.leading).padding(8)
+                    }
+                }
+            }
             if l.id == 11 { Picker("Line",selection:$coach.line) { ForEach(0..<3) { i in Text("Enclosure \(i+1)").tag(i) } } }
             if l.id != 0 {
                 HStack { ForEach(0..<12){ i in Text(Music.name(i+60,octave:false)).font(.code(12)).foregroundStyle(bits & (1<<i) != 0 ? Palette.gold : Palette.muted).frame(maxWidth:.infinity) } }
             }
             Rule()
         }
+    }
+}
+
+private struct ListeningCheck:View {
+    @ObservedObject var input:GuitarInput
+    @ObservedObject var coach:Coach
+    @StateObject private var clock = JazzClock()
+    @State private var began:Double?
+    @State private var quiet = false
+    @State private var samples = [Double]()
+    @State private var suggestion:Double?
+    @State private var prompt = ""
+    @State private var previous = -80.0
+    @State private var lastBeat = -1
+    private func cancel() { clock.stop(); began=nil; prompt=""; suggestion=nil }
+    private func begin(_ silence:Bool) {
+        cancel()
+        quiet=silence; samples=[]; previous = -80; lastBeat = -1
+        if !silence {
+            clock.bpm=80; clock.style = .quarter; clock.startBand()
+            guard clock.playing else {prompt=clock.error ?? "Couldn’t start click.";return}
+        }
+        began = ProcessInfo.processInfo.systemUptime
+        prompt = silence ? "Mute the strings for two seconds." : "Play short muted notes with each click. First four clicks are a count-in."
+    }
+    private func measure(_ time:Double,_ envelope:[Double]) {
+        guard let began else {return}
+        for (index,level) in envelope.enumerated() {
+            let elapsed = time-began-Double(envelope.count-index-1)*0.005
+            if quiet { samples.append(level) }
+            else {
+                let beat = Int((elapsed/0.75).rounded())
+                if beat >= 4 && beat <= 11 && lastBeat != beat && level > coach.gate && (previous < coach.gate || level-previous > 8) {
+                    let offset = (elapsed-Double(beat)*0.75)*1000
+                    if (-80...200).contains(offset) { samples.append(offset); lastBeat=beat }
+                }
+                previous = level
+            }
+        }
+        guard time-began > (quiet ? 2 : 9) else {return}
+        clock.stop(); self.began=nil
+        suggestion = quiet ? ListeningEstimate.gate(samples) : ListeningEstimate.timing(samples)
+        prompt = suggestion == nil ? (quiet ? "Too loud. Mute the strings and try again." : "Play more evenly and try again.") :
+            (quiet ? "Suggested noise gate" : "Estimated offset includes your playing and audio latency.")
+    }
+    var body:some View {
+        VStack(alignment:.leading) {
+            HStack {
+                if !input.running { Button("Start guitar input") { input.start() } }
+                else if began != nil { Button("Cancel check") { cancel() } }
+                else {
+                    Button("Measure room noise") { begin(true) }
+                    Button("Play along to estimate timing") { begin(false) }
+                }
+                if let value = suggestion {
+                    Button("Apply \(Int(value)) \(quiet ? "dB" : "ms")") {
+                        if quiet { coach.gate=value } else { coach.compensation=value }
+                        cancel()
+                    }
+                }
+            }
+            if !prompt.isEmpty { Text(prompt).foregroundStyle(Palette.gold) }
+        }.onReceive(input.calibrationFrames) { frame in measure(frame.0,frame.1) }
+        .onChange(of:input.running) { _ in cancel() }
+        .onChange(of:input.deviceID) { _ in cancel() }
+        .onChange(of:input.channel) { _ in cancel() }
+        .onChange(of:coach.loading || coach.running) { _ in cancel() }
+        .onDisappear { cancel() }
     }
 }

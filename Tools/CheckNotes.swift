@@ -12,6 +12,13 @@ import AVFoundation
         app.finishLaunching()
         let dir=URL(fileURLWithPath:CommandLine.arguments[1])
         let scratch=dir.appendingPathComponent(UUID().uuidString)
+        let selected=InputDevice(id:2,uid:"interface",name:"USB",channels:2)
+        let recycled=InputDevice(id:2,uid:"other",name:"USB",channels:2)
+        let same=InputDevice(id:7,uid:"interface",name:"USB",channels:2)
+        precondition(selected.replacement(in:[recycled],channel:1) == nil)
+        precondition(selected.replacement(in:[recycled,same],channel:1) == same)
+        precondition(selected.replacement(in:[same],channel:2) == nil)
+        print("Reconnect matches device UID and checks channel availability")
         let input=GuitarInput()
         let store=Notebook(root:scratch.appendingPathComponent("Notes"))
         store.add("Rehearsal")
@@ -104,6 +111,16 @@ import AVFoundation
         let media=saved.entries.first!.media!
         for file in media {precondition(FileManager.default.fileExists(atPath:file.url(in:again.root).path))}
         let a=again.item(at:at)!
+        let dot=(a.attachmentCell as! NSCell).image!.size
+        precondition(dot.width==dot.height && dot.width<=19 && dot.width>=8)
+        let big=InlineItem(a.item,root:saved.assets(id))
+        let formatted=big.sized(TypeTools.serif(28))
+        var roundtrip=NotebookEntry()
+        try NoteDocument.save(formatted,into:&roundtrip)
+        let loaded=try NoteDocument.load(roundtrip,root:saved.assets(id))
+        let restored=loaded.attribute(.attachment,at:0,effectiveRange:nil) as! InlineItem
+        precondition((restored.attachmentCell as! NSCell).image!.size.width==25)
+        print("Compact inline recording and heading size round trip passed")
         let player=try AVAudioPlayer(contentsOf:a.url)
         precondition(abs(player.duration-4)<0.01)
         let attr=again.textStorage!
@@ -121,6 +138,17 @@ import AVFoundation
             precondition(menu.item(withTitle:"Rename…")?.isEnabled == true,"Cannot rename \(i.title)")
         }
         print("Hit testing and context menus passed")
+        let unused=saved.assets(id).appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:unused,withIntermediateDirectories:true)
+        try Data([1,2,3]).write(to:unused.appendingPathComponent("unused.bin"))
+        let usage=saved.storage()
+        precondition(usage.folders.contains(unused) && usage.linked > 0)
+        precondition(Set(media.map(\.folder)).isDisjoint(with:usage.folders.compactMap{UUID(uuidString:$0.lastPathComponent)}))
+        let savedNote=try Data(contentsOf:saved.file(id))
+        try Data([0]).write(to:saved.file(id),options:.atomic)
+        precondition(!saved.storage().folders.contains(unused))
+        try savedNote.write(to:saved.file(id),options:.atomic)
+        print("Storage protects linked attachments and unreadable notes")
         let root=window.contentView!
         root.layoutSubtreeIfNeeded()
         let bitmap=root.bitmapImageRepForCachingDisplay(in:root.bounds)!

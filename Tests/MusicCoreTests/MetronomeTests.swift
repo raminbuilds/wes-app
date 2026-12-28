@@ -1,5 +1,7 @@
 import XCTest
+#if SWIFT_PACKAGE
 import WesSampler
+#endif
 
 final class MetronomeTests:XCTestCase {
     func testSoundsAndAccents() throws {

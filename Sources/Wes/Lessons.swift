@@ -10,6 +10,7 @@ struct EarView: View {
     @ObservedObject var fret: FretDrill
     @Binding var setup: Bool
     @State private var hint = false
+    @State private var resetStats = false
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             SectionHeading(index: "02 / Listening practice", title: "Ear trainer", subtitle: "Build recognition through short, repeatable listening drills.")
@@ -20,6 +21,13 @@ struct EarView: View {
                         ForEach(DrillMode.allCases) { Text($0.rawValue).tag($0) }
                     }.pickerStyle(.segmented).labelsHidden()
                     Text(training.mode.detail).font(.system(size: 13)).foregroundStyle(Palette.muted)
+                    if training.mode == .fret || training.mode == .match {
+                        Stepper("Pitch tolerance  ±\(Int(input.tolerance)) cents", value:$input.tolerance, in:5...45, step:5)
+                        if tones.demonstrating {
+                            Label("Listen first. Scoring resumes after the example.", systemImage:"ear")
+                                .foregroundStyle(Palette.gold)
+                        }
+                    }
                     if training.mode == .intervals {
                         Picker("Difficulty", selection: $training.level) {
                             ForEach(IntervalLevel.allCases) { Text($0.rawValue).tag($0) }
@@ -55,8 +63,8 @@ struct EarView: View {
                         .buttonStyle(ActionStyle(prominent: true))
                     if training.mode == .match {
                         HStack {
-                            Button(input.running ? "Stop input" : "Start guitar input") {
-                                if input.running { input.stop() } else { input.start() }
+                            Button(input.reconnecting ? "Cancel reconnect" : input.running ? "Stop input" : "Start guitar input") {
+                                if input.running || input.reconnecting { input.stop() } else { input.start() }
                             }.buttonStyle(ActionStyle())
                             Button(hint || training.matched ? "Note: \(training.question.answer)" : "Reveal note") { hint = true }
                                 .buttonStyle(ActionStyle())
@@ -91,13 +99,21 @@ struct EarView: View {
             Panel {
                 HStack {
                     VStack(alignment: .leading, spacing: 5) {
-                        Eyebrow(text: "Session record")
+                        Eyebrow(text: "All-time results")
                         Text("\(training.correct) correct / \(training.attempts) attempts")
                             .font(.system(size: 17, weight: .semibold, design: .rounded))
                         Text("Saved on this Mac across launches.")
                             .font(.system(size: 12)).foregroundStyle(Palette.muted)
                     }
                     Spacer()
+                    Button("Reset results") { resetStats = true }
+                        .buttonStyle(ActionStyle())
+                        .confirmationDialog("Clear all ear training results on this Mac?", isPresented:$resetStats) {
+                            Button("Clear results",role:.destructive) {
+                                training.resetStatistics()
+                                fret.resetStatistics()
+                            }
+                        }
                     Text(training.attempts == 0 ? "—" : "\(Int((100 * Double(training.correct) / Double(training.attempts)).rounded()))%")
                         .font(.system(size: 29, weight: .semibold, design: .rounded)).foregroundStyle(Palette.gold)
                 }

@@ -152,11 +152,12 @@ final class JazzClock: ObservableObject {
               let data = buffer.floatChannelData?[0] else { return }
         buffer.frameLength = frames
         data.initialize(repeating: 0, count: Int(frames))
+        let reference = PracticeTuning.reference
         for event in events {
             let start = Int(event.beat * 60 / bpm * rate)
             let length = min(Int(event.length * 60 / bpm * rate), Int(frames)-start)
             guard start >= 0, length > 0 else { continue }
-            let frequency = Music.frequency(event.note)
+            let frequency = Music.frequency(event.note,reference:reference)
             for i in 0..<length {
                 let t = Double(i)/rate
                 let v: Double

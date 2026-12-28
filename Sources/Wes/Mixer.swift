@@ -25,7 +25,7 @@ struct MixingDesk: View {
                         Button("Reset mix and sounds") {
                             for p in BandPart.allCases { player.patch(p,0) }
                             player.mix = Mix()
-                            if player.groove == .ballad {player.patch(.drums,1)}
+                            player.patch(.drums,player.groove.defaultKit,manual:false)
                         }
                     } label: { HStack(spacing:4) { Text("Presets"); Image(systemName:"chevron.down").font(.system(size:9)) }.foregroundStyle(Palette.gold) }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
@@ -69,6 +69,10 @@ struct MixingDesk: View {
                         .foregroundStyle(active ? Palette.gold : Palette.muted).frame(width:20,height:23)
                 }.disabled(part == .horn && player.head.isEmpty).buttonStyle(.plain).help(active ? "Turn off \(name)" : "Turn on \(name)").accessibilityLabel("Enable \(name)").accessibilityValue(active ? "On" : "Off")
                 Menu {
+                    if part == .drums {
+                        Button("Follow feel") { player.patch(.drums,player.groove.defaultKit,manual:false) }
+                        Divider()
+                    }
                     ForEach(part.patches.indices,id:\.self) { i in
                         Button { player.patch(part,i) } label: {
                             if i == strip.patch { Label(part.patches[i].name,systemImage:"checkmark") }

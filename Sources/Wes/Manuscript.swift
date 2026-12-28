@@ -10,16 +10,16 @@ import UniformTypeIdentifiers
     }
 }
 
-final class SerifTextView:NSTextView {
+final class SerifTextView:NSTextView, NSPopoverDelegate {
     var root:URL!
     var report:(String)->Void = {_ in}
     var saveBody:((NSAttributedString)->Void)?
     weak var session:IdeaSession?
     private let dragSource=NoteDrag()
     private var insertion:NSRect?
-    private weak var active:InlineItem?
+    private var active:InlineItem?
     private var player:AVAudioPlayer?
-    private var timer:Timer?
+    private var overlay:NSPopover?
     private var targetIndex=0
     private static let internalType=NSPasteboard.PasteboardType("com.wes.notebook.fragment")
     private static var fragment:(String,NSAttributedString)?
@@ -27,6 +27,11 @@ final class SerifTextView:NSTextView {
     override func didChangeText() {
         super.didChangeText()
         if let textStorage {
+            textStorage.enumerateAttribute(.attachment,in:NSRange(location:0,length:textStorage.length)) { value,r,_ in
+                guard let item=value as? InlineItem,item.item.kind == .idea,
+                      let font=textStorage.attribute(.font,at:r.location,effectiveRange:nil) as? NSFont else {return}
+                item.resize(font)
+            }
             saveBody?(textStorage)
             if let active, position(of:active)==nil {stopPlayback()}
         }
@@ -76,7 +81,9 @@ final class SerifTextView:NSTextView {
     func insert(items:[NoteMedia],at range:NSRange) {
         guard !items.isEmpty else {return}
         let text=NSMutableAttributedString()
-        for item in items {text.append(NSAttributedString(attachment:InlineItem(item,root:root)))}
+        let old = range.length > 0 ? textStorage?.attribute(.font,at:range.location,effectiveRange:nil) as? NSFont : nil
+        let font=old ?? typingAttributes[.font] as? NSFont ?? TypeTools.serif(18)
+        for item in items {text.append(InlineItem(item,root:root).sized(font))}
         replace(range,text)
     }
     private func replace(_ r:NSRange,_ text:NSAttributedString,caret:Int?=nil) {
@@ -141,7 +148,8 @@ final class SerifTextView:NSTextView {
                 for i in 0..<text.length {
                     guard let attachment=text.attribute(.attachment,at:i,effectiveRange:nil) as? InlineItem else {continue}
                     let item=try importURL(attachment.url,from:attachment.item)
-                    clone.replaceCharacters(in:NSRange(location:i,length:1),with:NSAttributedString(attachment:InlineItem(item,root:root)))
+                    let font=text.attribute(.font,at:i,effectiveRange:nil) as? NSFont ?? TypeTools.serif(18)
+                    clone.replaceCharacters(in:NSRange(location:i,length:1),with:InlineItem(item,root:root).sized(font))
                 }
                 replace(range,clone);return true
             }
@@ -176,9 +184,7 @@ final class SerifTextView:NSTextView {
             if e.type == .leftMouseUp {
                 setSelectedRange(NSRange(location:i+1,length:0))
                 if a.item.kind == .idea {
-                    let x=convert(down,from:nil).x-rect.minX
-                    if event.clickCount>1 {targetIndex=i;renameItem()}
-                    else {toggle(a,seek:x>=49 && convert(down,from:nil).y>rect.midY ? min(1,(x-49)/196) : nil)}
+                    showPlayer(a,rect)
                 } else if event.clickCount>1 {open(a)}
                 else {setSelectedRange(NSRange(location:i,length:1))}
                 return
@@ -243,7 +249,7 @@ final class SerifTextView:NSTextView {
         targetIndex=index
         let menu=NSMenu()
         func add(_ label:String,_ action:Selector){menu.addItem(withTitle:label,action:action,keyEquivalent:"").target=self}
-        add(item.item.kind == .idea ? "Play or pause" : "Open",#selector(activateItem))
+        add(item.item.kind == .idea ? "Open player" : "Open",#selector(activateItem))
         add("Rename…",#selector(renameItem))
         add("Save a copy…",#selector(exportItem))
         add("Show in Finder",#selector(revealItem))
@@ -253,7 +259,13 @@ final class SerifTextView:NSTextView {
     }
     @objc private func activateItem() {if let a=item(at:targetIndex){open(a)}}
     private func open(_ a:InlineItem) {
-        if a.item.kind == .idea {toggle(a);return}
+        if a.item.kind == .idea {
+            guard let i=position(of:a),let manager=layoutManager,let box=textContainer else {return}
+            let glyph=manager.glyphIndexForCharacter(at:i)
+            let rect=manager.boundingRect(forGlyphRange:NSRange(location:glyph,length:1),in:box)
+            showPlayer(a,rect.offsetBy(dx:textContainerOrigin.x,dy:textContainerOrigin.y))
+            return
+        }
         if !NSWorkspace.shared.open(a.url) { report("Couldn’t open this file.") }
     }
     @objc private func revealItem() {if let a=item(at:targetIndex){NSWorkspace.shared.activateFileViewerSelecting([a.url])}}
@@ -284,36 +296,71 @@ final class SerifTextView:NSTextView {
         media.title=name
         insert(items:[media],at:NSRange(location:index,length:1))
     }
-    func toggle(_ a:InlineItem,seek:CGFloat?=nil) {
+    private func showPlayer(_ item:InlineItem,_ rect:NSRect) {
+        stopPlayback()
         do {
-            if active !== a {
-                stopPlayback()
-                player=try AVAudioPlayer(contentsOf:a.url)
-                active=a
-            }
-            guard let player else {return}
-            if let seek {player.currentTime=player.duration*Double(seek)}
-            if player.isPlaying && seek==nil {player.pause();timer?.invalidate();paint(a);return}
-            guard player.play() else {throw IdeaError("Check your Mac’s sound output.")}
-            paint(a)
-            timer?.invalidate()
-            timer=Timer.scheduledTimer(withTimeInterval:0.12,repeats:true) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self,let current=self.active else {return}
-                    if self.player?.isPlaying==true {self.paint(current)} else {self.stopPlayback()}
-                }
-            }
-        } catch {stopPlayback(); report(error.localizedDescription)}
+            let audio=try AVAudioPlayer(contentsOf:item.url)
+            let popup=NSPopover()
+            popup.behavior = .transient
+            popup.animates=false
+            popup.delegate=self
+            popup.appearance=NSAppearance(named:.darkAqua)
+            let controls=IdeaControls(title:item.item.title,audio:audio,close:{ [weak self] in self?.stopPlayback() })
+            popup.contentViewController=NSHostingController(rootView:controls.onDisappear { [weak self,weak audio] in
+                guard let self, let audio, self.player === audio else { return }
+                self.releasePlayer()
+            })
+            active=item; player=audio; overlay=popup
+            popup.show(relativeTo:rect,of:self,preferredEdge:.maxY)
+            guard popup.isShown, audio.play() else { throw IdeaError("Couldn’t play this idea. Check your sound output.") }
+        } catch { stopPlayback(); report(error.localizedDescription) }
     }
-    private func paint(_ item:InlineItem) {
-        guard let i=position(of:item) else {return}
-        let progress=(player?.currentTime ?? 0)/max(0.001,player?.duration ?? 1)
-        (item.attachmentCell as? NSCell)?.image=item.picture(progress:progress,playing:player?.isPlaying ?? false)
-        layoutManager?.invalidateDisplay(forCharacterRange:NSRange(location:i,length:1))
+    func popoverWillClose(_ notification:Notification) {
+        guard let popup=notification.object as? NSPopover, popup === overlay else {return}
+        releasePlayer()
+    }
+    private func releasePlayer() {
+        player?.stop()
+        player=nil; active=nil; overlay=nil
     }
     func stopPlayback() {
-        timer?.invalidate();timer=nil;player?.stop();player=nil
-        if let active {paint(active)}
-        active=nil
+        let popup=overlay
+        popup?.delegate=nil
+        releasePlayer()
+        popup?.close()
+    }
+}
+
+struct IdeaControls:View {
+    let title:String
+    let audio:AVAudioPlayer
+    let close:()->Void
+    var body:some View {
+        VStack(spacing:10) {
+            HStack {
+                Text(title).font(.system(size:16,weight:.medium,design:.serif)).lineLimit(1)
+                Spacer()
+                Button(action:close) { Image(systemName:"xmark") }.help("Close player")
+            }
+            TimelineView(.periodic(from:.now,by:0.08)) { _ in
+                HStack(spacing:9) {
+                    Button {
+                        if audio.isPlaying { audio.pause() }
+                        else {
+                            if audio.currentTime >= audio.duration { audio.currentTime=0 }
+                            audio.play()
+                        }
+                    } label: {
+                        Image(systemName:audio.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                            .font(.system(size:26)).foregroundStyle(Palette.gold)
+                    }.accessibilityLabel(audio.isPlaying ? "Pause" : "Play")
+                    Text(ideaTime(audio.currentTime))
+                    Slider(value:Binding(get:{audio.currentTime},set:{audio.currentTime=$0}),
+                           in:0...max(0.001,audio.duration)).accessibilityLabel("Playback position")
+                    Text(ideaTime(audio.duration))
+                }.font(.system(size:11,design:.monospaced))
+            }
+        }.padding(14).frame(width:302).buttonStyle(.plain).tint(Palette.gold)
+         .background(Palette.bg).foregroundStyle(Palette.ink)
     }
 }

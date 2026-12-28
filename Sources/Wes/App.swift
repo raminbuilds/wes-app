@@ -4,7 +4,7 @@ import SwiftUI
 struct WesApp: App {
     init() { AudioDiagnostic.runIfRequested(); StandardsDiagnostic.runIfRequested() }
     var body: some Scene {
-        WindowGroup("Wes") {
+        Window("Wes", id: "practice") {
             RootView()
                 .frame(minWidth: 960, minHeight: 650)
         }

@@ -1,5 +1,7 @@
 import XCTest
+#if SWIFT_PACKAGE
 @testable import MusicCore
+#endif
 
 final class MusicTests: XCTestCase {
     func testPitchNamesAndCents() throws {

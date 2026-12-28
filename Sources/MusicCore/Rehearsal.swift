@@ -171,3 +171,20 @@ public struct Rehearsal {
         return r
     }
 }
+
+public enum ListeningEstimate {
+    public static func gate(_ levels:[Double])->Double? {
+        let sorted = levels.filter(\.isFinite).sorted()
+        guard sorted.count >= 20 else {return nil}
+        let floor = sorted[sorted.count*9/10]
+        guard floor < -33 else {return nil}
+        return min(-24,max(-75,(floor+9).rounded()))
+    }
+    public static func timing(_ offsets:[Double])->Double? {
+        let sorted = offsets.filter { (-80...200).contains($0) }.sorted()
+        guard sorted.count >= 5 else {return nil}
+        let median = sorted[sorted.count/2]
+        guard sorted.filter({abs($0-median)<45}).count >= 5 else {return nil}
+        return (median/5).rounded()*5
+    }
+}

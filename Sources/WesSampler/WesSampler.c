@@ -22,6 +22,8 @@ struct WSSynth {
     _Atomic(float) gain[lanes][2];
     float current[lanes][2];
     _Atomic(double) position;
+    _Atomic(float) tuning;
+    float appliedTuning;
     _Atomic(Score *) pending, retired;
     Score *playing;
 };
@@ -52,11 +54,13 @@ WSSynth *ws_create(const char *path) {
     atomic_init(&s->tempo, 120);
     atomic_init(&s->repeat, 0);
     atomic_init(&s->position, 0);
+    atomic_init(&s->tuning, 0);
     for (int i=0; i<lanes; ++i) {
         // Only PCM data and patch descriptions are shared across instruments.
         tsf *v = s->voice[i] = i ? tsf_copy(s->voice[0]) : tsf_load_filename(path);
         if (!v || !tsf_set_max_voices(v,64)) { ws_free(s); return NULL; }
         tsf_set_output(v, TSF_STEREO_UNWEAVED, sampleRate, 0);
+        if (i < 4 && !tsf_channel_set_presetindex(v, 0, 0)) { ws_free(s); return NULL; }
         atomic_init(&s->target[i], 0);
         for (int c=0; c<2; ++c) atomic_init(&s->gain[i][c], 0);
     }
@@ -76,6 +80,9 @@ void ws_gain(WSSynth *s, int part, float gain, float pan) {
     atomic_store(&s->gain[part][1],gain*fminf(1,1+pan));
 }
 void ws_repeat(WSSynth *s, int repeat) { atomic_store(&s->repeat,repeat); }
+void ws_reference(WSSynth *s, double hz) {
+    if (hz >= 430 && hz <= 450) atomic_store(&s->tuning, (float)(12.0 * log2(hz / 440.0)));
+}
 void ws_tempo(WSSynth *s, int bpm) { if (bpm>0 && bpm<=300) atomic_store(&s->tempo,bpm); }
 double ws_position(WSSynth *s) { return atomic_load(&s->position); }
 
@@ -120,6 +127,11 @@ int ws_play(WSSynth *s, const WSEvent *data, int count, double start, double pic
 }
 
 static void trigger(WSSynth *s, WSEvent e) {
+    if (e.part < 4) {
+        if (e.velocity) tsf_channel_note_on(s->voice[e.part],0,e.pitch,e.velocity/127.0f);
+        else tsf_channel_note_off(s->voice[e.part],0,e.pitch);
+        return;
+    }
     if (e.velocity) tsf_note_on(s->voice[e.part], s->preset[e.part], e.pitch, e.velocity/127.0f);
     else tsf_note_off(s->voice[e.part],s->preset[e.part],e.pitch);
 }
@@ -145,12 +157,20 @@ void ws_render(WSSynth *s, float *left, float *right, int frames) {
     memset(left,0,sizeof(float)*frames);
     memset(right,0,sizeof(float)*frames);
     Score *incoming = atomic_exchange(&s->pending,NULL);
+    float tuning = atomic_load(&s->tuning);
     for (int i=0; i<lanes; ++i) {
         int target = atomic_load(&s->target[i]);
-        if (incoming || target!=s->preset[i]) tsf_reset(s->voice[i]);
+        if (i < 4) {
+            if (incoming || target!=s->preset[i]) {
+                tsf_channel_sounds_off_all(s->voice[i],0);
+                tsf_channel_set_presetindex(s->voice[i],0,target);
+            }
+            if (tuning != s->appliedTuning) tsf_channel_set_tuning(s->voice[i],0,tuning);
+        } else if (incoming || target!=s->preset[i]) tsf_reset(s->voice[i]);
         s->preset[i] = target;
         if (incoming) for (int c=0; c<2; ++c) s->current[i][c] = atomic_load(&s->gain[i][c]);
     }
+    s->appliedTuning = tuning;
     if (incoming) {
         Score *old = s->playing;
         s->playing = incoming;

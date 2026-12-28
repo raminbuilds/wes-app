@@ -1,0 +1,18 @@
+name: Test Wes
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit, sampler and notebook checks
+        run: bash Tools/TestAll.sh
+      - name: Xcode scheme
+        run: xcodebuild -project Wes.xcodeproj -scheme Wes -destination 'platform=macOS' test
+      - name: Check universal bundle
+        run: |
+          UNIVERSAL=1 bash BuildApp.sh
+          lipo -verify_arch arm64 x86_64 dist/Wes.app/Contents/MacOS/Wes
+          cmp LICENSE dist/Wes.app/Contents/Resources/LICENSE

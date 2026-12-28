@@ -59,16 +59,24 @@ struct RootView: View {
             }.frame(width:530,height:550).background(Palette.bg).foregroundStyle(Palette.ink).tint(Palette.gold)
         }
         .onAppear { input.reference = concertA; room.book.load(into:room.standards) }
-        .onChange(of:concertA) { input.reference = $0 }
+        .onChange(of:concertA) { input.reference = $0; room.standards.tune($0); room.clock.stop(); room.tones.stop() }
         .onReceive(input.$pitch) { pitch in
+            let pitch = room.tones.demonstrating ? nil : pitch
             if page == .lab && lab == .ear {
-                if room.training.mode == .fret { room.fret.observe(pitch) } else { room.training.observe(pitch) }
+                if room.training.mode == .fret { room.fret.observe(pitch,tolerance:input.tolerance) } else { room.training.observe(pitch,tolerance:input.tolerance) }
             }
             if page == .lab && lab == .chords { room.practice.observe(pitch) }
             if page == .lock || page == .wes { room.sequence.observe(pitch); room.fret.observe(pitch) }
         }
         .onChange(of:page) { _ in room.reset(); room.standards.shutdown() }
         .onChange(of:lab) { _ in room.reset() }
+        .onReceive(room.tones.$demonstrating) { active in
+            if active {
+                room.training.observe(nil)
+                room.fret.observe(nil)
+                room.sequence.observe(nil)
+            }
+        }
         .onReceive(room.tones.$error) { if let error = $0 { input.message = error } }
         .onDisappear { room.reset(); room.standards.shutdown(); room.metronome.stop(); input.stop() }
     }
@@ -153,7 +161,7 @@ struct SidebarInput: View {
         VStack(alignment:.leading,spacing:10) {
             HStack {
                 Circle().fill(input.running ? Palette.gold : Palette.muted).frame(width:6,height:6)
-                Text(input.running ? "Input \(input.channel+1)" : "Input off").font(.system(size:12,weight:.medium)).foregroundStyle(Palette.ink)
+                Text(input.reconnecting ? "Reconnecting…" : input.running ? "Input \(input.channel+1)" : "Input off").font(.system(size:12,weight:.medium)).foregroundStyle(Palette.ink)
                 Spacer()
                 Button { setup = true } label: { Image(systemName:"slider.horizontal.3").frame(width:22,height:20) }
                     .buttonStyle(.plain).help("Audio setup").accessibilityLabel("Audio setup").keyboardShortcut(",",modifiers:.command)
@@ -181,7 +189,7 @@ struct AudioSetup: View {
             VStack(alignment: .leading, spacing: 8) {
                 Eyebrow(text: "Input device")
                 Picker("Input device", selection: Binding(get: { input.deviceID }, set: { input.changeDevice($0) })) {
-                    if input.devices.isEmpty { Text("No devices found").tag(AudioDeviceID(0)) }
+                    if input.deviceID == 0 { Text(input.devices.isEmpty ? "No devices found" : "Choose a device").tag(AudioDeviceID(0)) }
                     ForEach(input.devices) { device in Text(device.name).tag(device.id) }
                 }.labelsHidden().pickerStyle(.menu)
                 if let device = input.selectedDevice {
@@ -217,8 +225,8 @@ struct AudioSetup: View {
 
                 .font(.system(size: 13)).foregroundStyle(Palette.muted)
             if !input.message.isEmpty { Text(input.message).font(.system(size: 12)).foregroundStyle(Palette.amber) }
-            Button(input.running ? "Stop input" : "Start input") {
-                if input.running { input.stop() } else { input.start() }
+            Button(input.reconnecting ? "Cancel reconnect" : input.running ? "Stop input" : "Start input") {
+                if input.running || input.reconnecting { input.stop() } else { input.start() }
             }.buttonStyle(ActionStyle(prominent: true))
         }
     }
@@ -267,8 +275,8 @@ struct TunerView: View {
                     }.frame(maxWidth:495).font(.code(12)).foregroundStyle(Palette.muted)
                     if !input.message.isEmpty { Text(input.message).font(.caption).foregroundStyle(Palette.amber) }
                     HStack {
-                        Button(input.running ? "Stop input" : "Start guitar input") {
-                            if input.running { input.stop() } else { input.start() }
+                        Button(input.reconnecting ? "Cancel reconnect" : input.running ? "Stop input" : "Start guitar input") {
+                            if input.running || input.reconnecting { input.stop() } else { input.start() }
                         }.buttonStyle(ActionStyle(prominent:!input.running))
                         Button("Audio setup") { setup = true }.buttonStyle(ActionStyle())
                     }

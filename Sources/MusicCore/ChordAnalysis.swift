@@ -67,6 +67,20 @@ public struct ChordAnalysis: Equatable, Sendable {
     public let notes: [Int]
     public let cents: [Int: Double]
     public let candidates: [ChordCandidate]
+    /// A description of the evidence, not a calibrated probability.
+    public var confidence: String {
+        guard let best = candidates.first else { return "Unclear" }
+        let pcs = Set(notes.map { ($0 - best.root + 120) % 12 })
+        let formula = ChordFormula.named(best.suffix)
+        if pcs.count < 3 || !Set(formula.defining.map { $0 % 12 }).isSubset(of: pcs) {
+            return "Partial voicing"
+        }
+        if !pcs.isSubset(of: Set(formula.tones.map { $0 % 12 })) ||
+            candidates.dropFirst().first.map({ best.score - $0.score < 0.85 }) == true {
+            return "Several close matches"
+        }
+        return "Strong match"
+    }
 }
 
 // Windowed FFT and interpolated spectral peaks. Harmonic suppression removes

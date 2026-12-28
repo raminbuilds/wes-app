@@ -21,7 +21,8 @@ struct StandardsView: View {
                 if !book.loading && book.charts.count <= StandardChart.studies.count {
                     Button("Open your FretFoundry library or import charts…") { browser = true }
                         .buttonStyle(.plain).foregroundStyle(Palette.gold).padding(.bottom,10)
-                } else if player.silent && player.error == nil {
+                }
+                if player.silent && player.error == nil {
                     Text("The band is silent. Check the master level and track controls.").foregroundStyle(Palette.amber).font(.callout).padding(.bottom,7)
                 }
                 if let error = player.error {

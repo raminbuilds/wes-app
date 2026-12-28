@@ -82,7 +82,7 @@ final class BandRig: @unchecked Sendable {
         patchIDs[part.id] = patch
     }
     func apply(_ mix: Mix) {
-        let trims: [[Float]] = [[1,1,0.90],[0.92,1],[1,1,1],[1.75,2.1,1.08,1.62,1.9,2.1,1.7,1.6],[1.15,1.18,1.03]]
+        let trims: [[Float]] = [[1,1,0.90],[0.92,1],[1,1,1],[1.75,2.1,1.08,1.62,1.9,2.1,1.7,1.6],[1.15,1.18,1.03,1.0]]
         for part in BandPart.allCases {
             let gain = mix.gain(part)*trims[part.id][patchIDs[part.id]]
             ws_gain(state.pointer,Int32(part.id),gain,part.pan)
@@ -92,7 +92,9 @@ final class BandRig: @unchecked Sendable {
     }
     func setRepeat(_ repeatSection: Bool) { ws_repeat(state.pointer,repeatSection ? 1 : 0) }
     func setBPM(_ bpm: Int) { ws_tempo(state.pointer,Int32(bpm)) }
+    func setReference(_ hz:Double) { ws_reference(state.pointer, hz) }
     func start(_ arrangement: BandArrangement, from beat: Double, repeatSection: Bool) throws {
+        setReference(PracticeTuning.reference)
         let lead = Double(arrangement.pickup), length = Double(arrangement.length)
         var events: [WSEvent] = []
         events.reserveCapacity(arrangement.notes.count*2)
@@ -132,7 +134,7 @@ final class StandardsPlayer: ObservableObject {
         if head.isEmpty && mix.strips[3].solo { mix.strips[3].solo = false }
         rebuild()
     }
-    @Published var groove: Groove = .swing { didSet { if groove != oldValue && !restoring { patch(.drums,groove == .ballad ? 1 : 0)
+    @Published var groove: Groove = .swing { didSet { if groove != oldValue && !restoring { if !manualKit { patch(.drums,groove.defaultKit,manual:false) }
         if !playing && !paused {
             if groove == .ballad && bpm == 116 { bpm = 72 }
             else if oldValue == .ballad && bpm == 72 { bpm = 116 }
@@ -152,11 +154,13 @@ final class StandardsPlayer: ObservableObject {
     private var resumeBeat = 0.0
     private var taps: [TimeInterval] = []
     private var restoring = false
+    private var manualKit = false
     private var chartKey: String { "wesPractice4." + chart.title }
     private func remember() {
         guard !restoring else { return }
-        UserDefaults.standard.set(["kit":mix.strips[4].patch,"tempo":bpm,"shift":shift,"groove":groove.rawValue,"first":first,"length":length],forKey:chartKey)
+        UserDefaults.standard.set(["kit":mix.strips[4].patch,"manualKit":manualKit,"tempo":bpm,"shift":shift,"groove":groove.rawValue,"first":first,"length":length],forKey:chartKey)
     }
+    func tune(_ hz:Double) { rig?.setReference(hz) }
     func resetTune() {
         UserDefaults.standard.removeObject(forKey:chartKey)
         select(chart)
@@ -179,7 +183,10 @@ final class StandardsPlayer: ObservableObject {
         shift = min(6,max(-6,saved["shift"] as? Int ?? 0))
         bpm = min(260,max(40,saved["tempo"] as? Int ?? 116))
         groove = Groove(rawValue:saved["groove"] as? String ?? "") ?? .swing
-        patch(.drums, saved["kit"] as? Int ?? (groove == .ballad ? 1 : 0))
+        let legacy = saved["kit"] as? Int ?? (groove == .ballad ? 1 : 0)
+        let explicit = saved["manualKit"] as? Bool ?? (legacy != (groove == .ballad ? 1 : 0))
+        let custom = explicit && BandPart.drums.patches.indices.contains(legacy)
+        patch(.drums, custom ? legacy : groove.defaultKit,manual:custom)
         length = max(0,min(item.bars,saved["length"] as? Int ?? 0))
         first = length == 0 ? 0 : max(0,min(item.bars-length,saved["first"] as? Int ?? 0))
         beat = first*4; resumeBeat = Double(beat)
@@ -213,12 +220,12 @@ final class StandardsPlayer: ObservableObject {
         taps.append(now); taps = Array(taps.suffix(6))
         if taps.count > 1 { bpm = min(260,max(40,Int((60*Double(taps.count-1)/max(0.1,now-taps[0])).rounded()))) }
     }
-    func patch(_ part: BandPart, _ index: Int) {
+    func patch(_ part: BandPart, _ index: Int, manual:Bool = true) {
         guard part.patches.indices.contains(index) else { return }
         do {
             try rig?.load(part,patch:index)
             mix.strips[part.id].patch = index
-            if part == .drums { remember() }
+            if part == .drums { manualKit = manual; remember() }
             rig?.apply(mix)
         } catch { self.error = error.localizedDescription }
     }

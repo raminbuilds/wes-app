@@ -32,7 +32,20 @@ final class InlineItem:NSTextAttachment {
     }
     required init?(coder:NSCoder) {return nil}
 
-    @MainActor func picture(progress:Double=0,playing:Bool=false)->NSImage {
+    @MainActor func sized(_ font:NSFont) -> NSAttributedString {
+        let text=NSMutableAttributedString(attachment:self)
+        if item.kind == .idea {
+            resize(font)
+            text.addAttribute(.font,value:font,range:NSRange(location:0,length:1))
+        }
+        return text
+    }
+    @MainActor func resize(_ font:NSFont) {
+        guard item.kind == .idea, let cell=attachmentCell as? NSCell else {return}
+        let diameter=max(8,round(font.pointSize*0.9))
+        if cell.image?.size.width != diameter { cell.image=picture(diameter:diameter) }
+    }
+    @MainActor func picture(diameter:CGFloat=18)->NSImage {
         let exists=FileManager.default.fileExists(atPath:url.path)
         if exists && item.kind == .image,let source=CGImageSourceCreateWithURL(url as CFURL,nil),
            let cg=CGImageSourceCreateThumbnailAtIndex(source,0,[
@@ -43,11 +56,22 @@ final class InlineItem:NSTextAttachment {
             return NSImage(cgImage:cg,size:NSSize(width:w*k,height:h*k))
         }
         let audio=item.kind == .idea
-        let size=NSSize(width:audio ? 255 : 216,height:audio ? 53 : 34)
+        let size=audio ? NSSize(width:diameter,height:diameter) : NSSize(width:216,height:34)
         let image=NSImage(size:size)
         image.lockFocus()
         defer {image.unlockFocus()}
         let gold=NSColor(srgbRed:212/255,green:166/255,blue:58/255,alpha:1)
+        if audio {
+            (exists ? gold : NSColor.gray).setFill()
+            NSBezierPath(ovalIn:NSRect(origin:.zero,size:size).insetBy(dx:0.5,dy:0.5)).fill()
+            NSColor.black.setFill()
+            let path=NSBezierPath()
+            path.move(to:NSPoint(x:diameter*0.39,y:diameter*0.27))
+            path.line(to:NSPoint(x:diameter*0.73,y:diameter*0.50))
+            path.line(to:NSPoint(x:diameter*0.39,y:diameter*0.73))
+            path.close(); path.fill()
+            return image
+        }
         let box=NSBezierPath(roundedRect:NSRect(origin:.zero,size:size).insetBy(dx:1,dy:1),xRadius:9,yRadius:9)
         NSColor(white:0.12,alpha:1).setFill(); box.fill()
         gold.withAlphaComponent(0.4).setStroke();box.stroke()
@@ -56,28 +80,8 @@ final class InlineItem:NSTextAttachment {
             (s as NSString).draw(in:NSRect(x:x,y:y,width:w,height:17),withAttributes:[.font:font,.foregroundColor:color,.paragraphStyle:style])
         }
         let name = exists ? item.title : "Missing · "+item.title
-        if audio {
-            gold.setFill(); NSBezierPath(ovalIn:NSRect(x:10,y:11,width:31,height:31)).fill()
-            NSColor.black.setFill()
-            if playing {
-                for x in [21,27] {NSBezierPath(rect:NSRect(x:x,y:20,width:3,height:13)).fill()}
-            } else {
-                let path=NSBezierPath()
-                path.move(to:NSPoint(x:22,y:19));path.line(to:NSPoint(x:33,y:26));path.line(to:NSPoint(x:22,y:33));path.close();path.fill()
-            }
-            label(name,49,28,144,.systemFont(ofSize:12,weight:.medium),.white)
-            label(ideaTime(progress>0 ? item.duration*progress : item.duration),201,28,51,.monospacedDigitSystemFont(ofSize:11,weight:.medium),gold)
-            let peak=max(item.peaks.max() ?? 0,0.0001)
-            for i in 0..<49 {
-                let a=i*item.peaks.count/49, b=min(item.peaks.count,max(a+1,(i+1)*item.peaks.count/49))
-                let h=max(2,16*CGFloat((item.peaks[a..<b].max() ?? 0)/peak).squareRoot())
-                gold.withAlphaComponent(Double(i)/49 < progress ? 1 : 0.52).setFill()
-                NSBezierPath(roundedRect:NSRect(x:49+CGFloat(i)*4,y:17-h/2,width:2.4,height:h),xRadius:1,yRadius:1).fill()
-            }
-        } else {
-            NSWorkspace.shared.icon(forFile:url.path).draw(in:NSRect(x:8,y:6,width:22,height:22))
-            label(name,35,8,171,.systemFont(ofSize:13,weight:.medium),gold)
-        }
+        NSWorkspace.shared.icon(forFile:url.path).draw(in:NSRect(x:8,y:6,width:22,height:22))
+        label(name,35,8,171,.systemFont(ofSize:13,weight:.medium),gold)
         return image
     }
 }
@@ -93,7 +97,8 @@ final class InlineItem:NSTextAttachment {
             guard let inline=value as? InlineItem else {return}
             for index in r.location..<NSMaxRange(r) {
                 var item=inline.item; item.index=index; media.append(item)
-                copy.replaceCharacters(in:NSRange(location:index,length:1),with:NSAttributedString(string:"◊",attributes:[.font:TypeTools.serif(18)]))
+                let font=text.attribute(.font,at:index,effectiveRange:nil) as? NSFont ?? TypeTools.serif(18)
+                copy.replaceCharacters(in:NSRange(location:index,length:1),with:NSAttributedString(string:"◊",attributes:[.font:font]))
             }
         }
         guard let data=copy.rtf(from:range,documentAttributes:[:]) else {throw IdeaError("Couldn’t save this text.")}
@@ -109,7 +114,8 @@ final class InlineItem:NSTextAttachment {
             guard pos>=0,pos<result.length,(result.string as NSString).character(at:pos)==0x25ca else {
                 throw IdeaError("Couldn’t restore the attachments. Your saved note is unchanged.")
             }
-            result.replaceCharacters(in:NSRange(location:pos,length:1),with:NSAttributedString(attachment:InlineItem(item,root:root)))
+            let font=result.attribute(.font,at:pos,effectiveRange:nil) as? NSFont ?? TypeTools.serif(18)
+            result.replaceCharacters(in:NSRange(location:pos,length:1),with:InlineItem(item,root:root).sized(font))
         }
         return result
     }

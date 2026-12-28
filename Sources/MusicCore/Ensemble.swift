@@ -67,7 +67,7 @@ public enum BandPart: Int, CaseIterable, Identifiable, Sendable {
         case .guitar: return [("Jazz guitar",26), ("Clean guitar",27)]
         case .bass: return [("Double bass",32), ("Fretless bass",35), ("Finger bass",33)]
         case .horn: return [("Trumpet",56), ("Muted trumpet",59), ("Tenor sax",66), ("Alto sax",65), ("Jazz guitar",26), ("Grand piano",0), ("Flute",73), ("Clarinet",71)]
-        case .drums: return [("Jazz drums",32), ("Brush kit",40), ("Room kit",8)]
+        case .drums: return [("Jazz drums",32), ("Brush kit",40), ("Room kit",8), ("Standard drums",0)]
         }
     }
     public var pan: Float { [-0.23,0.29,0,0.09,-0.06][rawValue] }
@@ -108,6 +108,13 @@ public struct Mix: Codable, Equatable, Sendable {
 }
 
 public enum Groove: String, CaseIterable, Identifiable, Sendable {
+    public var defaultKit:Int {
+        switch self {
+        case .ballad: return 1
+        case .swing: return 0
+        case .bossa,.straight: return 3
+        }
+    }
     case swing = "Swing", bossa = "Bossa nova", ballad = "Ballad", straight = "Straight"
     public var id: String { rawValue }
 }
@@ -116,6 +123,12 @@ public struct HeadNote: Codable, Sendable, Equatable {
     public let beat, length: Double
     public let note: Int
     public let velocity: Int
+    /// Permit tiny MIDI note-off timing differences, but never a sustained second voice.
+    public static func isMelody(_ notes:[HeadNote]) -> Bool {
+        !notes.isEmpty && zip(notes, notes.dropFirst()).allSatisfy { a,b in
+            b.beat - a.beat > 0.015 && a.beat + a.length <= b.beat + 0.015
+        }
+    }
     public init(_ beat:Double,_ length:Double,_ note:Int,_ velocity:Int = 72) {
         self.beat = beat; self.length = length; self.note = note; self.velocity = velocity
     }
@@ -233,44 +246,57 @@ public struct BandArrangement: Sendable {
             }
             voices.sort()
             if voices.count > 1, voices[1]-voices[0] < 3 { voices[0] += 12; voices.sort() }
-            let hit = change || (soft ? beat == 2 : bossa ? beat == 3 : swing ? (beat == 2 && bar%2 == 1) : beat == 2)
+            let id = StandardEvent(0,e.r,e.q,bass:e.s)
+            if shapes[id] == nil {
+                shapes[id] = CompShape.options(for:e,shift:shift).first?.notes ??
+                    [nearest(bassPC,49,43...55),nearest(root+guide,58,53...64),nearest(root+seventh,63,57...69)].sorted()
+            }
+            let shape = shapes[id] ?? []
+            if bossa {
+                // Two bars of straight eighths. The bass carries the thumb pulse.
+                // The fingers cross the bar line while piano answers in the gaps.
+                let pulse = (bar%2)*8+beat*2
+                for j in 0...1 {
+                    let x = pulse+j, at = t+Double(j)*0.5
+                    let available = (edge ? 1.0 : 2.0)-Double(j)*0.5-0.04
+                    if [0,3,6,9,11,14].contains(x) {
+                        let hold = (x == 9 || x == 14) ? 0.38 : 0.74
+                        for (v,n) in shape.suffix(3).enumerated() {
+                            add(.guitar,n,at+Double(v)*0.006,min(available,hold),(j == 1 ? 78 : 70)+accent-v)
+                        }
+                    }
+                    if [0,5,8,13].contains(x) || (change && beat != 0 && j == 0) {
+                        for (v,n) in voices.enumerated() {
+                            add(.piano,n,at+0.012+Double(v)*0.004,min(available,j == 1 ? 0.35 : 0.68),54+accent+v)
+                        }
+                    }
+                    add(.drums,82,at,0.18,j == 0 ? 42 : 55)
+                    add(.drums,42,at,0.12,j == 0 ? 42 : 31)
+                    if [0,3,6,10,13].contains(x) { add(.drums,37,at+0.008,0.16,78+accent) }
+                    if [2,5,9,14].contains(x) { add(.drums,x == 5 || x == 14 ? 67 : 68,at,0.23,44+accent) }
+                    if x == 12 { add(.drums,56,at,0.19,41) }
+                    if [0,3,4,7].contains(x%8) { add(.drums,36,at,0.24,j == 0 ? 68 : 47) }
+                }
+                continue
+            }
+            let hit = change || (soft ? beat == 2 : swing ? (beat == 2 && bar%2 == 1) : beat == 2)
             let answers = [1, 3, 2, 1, 1, 3, 1, 2]
-            let upbeat = bossa ? (beat == 1 || beat == 2) : swing && (beat == answers[bar] || (beat == 3 && bar%4 == 0))
+            let upbeat = swing && (beat == answers[bar] || (beat == 3 && bar%4 == 0))
             if hit || upbeat {
-                let onset = hit ? 0 : (swing ? skip : 0.5)
+                let onset = hit ? 0 : skip
                 let len = soft ? 1.61 : hit ? [0.72,0.43,0.83,0.55][bar%4] : 0.29
                 for (v,n) in voices.enumerated() {
                     let delta = onset+behind+Double(v)*0.005
                     add(.piano,n,t+delta+0.008,min(nextBeat-delta-0.02,len), (hit ? 65 : 55)+accent+v)
                 }
             }
-            // A separate guitar part plays short shells with a light low-to-high rake.
-            let strum = change || (swing ? beat != 0 : (bossa ? (beat == 1 || beat == 3 || (bar%2 == 1 && beat == 2)) : beat%2 == 1))
-            if strum {
-                let delay = (bossa && !change) ? (beat == 3 ? 0.0 : 0.5) : soft && !change ? 0.12 : 0.016
-                let id = StandardEvent(0,e.r,e.q,bass:e.s)
-                if shapes[id] == nil {
-                    shapes[id] = CompShape.options(for:e,shift:shift).first?.notes ??
-                        [nearest(bassPC,49,43...55),nearest(root+guide,58,53...64),nearest(root+seventh,63,57...69)].sorted()
-                }
-                for (v,n) in (shapes[id] ?? []).enumerated() {
+            if change || (swing ? beat != 0 : beat%2 == 1) {
+                let delay = soft && !change ? 0.12 : 0.016
+                for (v,n) in shape.enumerated() {
                     let delta = delay+Double(v)*0.014
                     let pulse = swing ? [0.31,0.36,0.25,0.32][beat] : 0.39
                     add(.guitar,n,t+delta,soft ? 0.78 : pulse,59+(beat%2)*8+accent-v*2)
                 }
-            }
-            if bossa {
-                // A two-bar tamborim figure over the surdo and an even shaker.
-                let pulse = (bar%2)*8+beat*2
-                for j in 0...1 {
-                    let x = pulse+j, at = t+Double(j)*0.5
-                    add(.drums,82,at,0.18,j == 0 ? 50 : 63)
-                    if [0,3,6,10,13].contains(x) { add(.drums,37,at+0.008,0.16,66+accent) }
-                    if [2,5,9,14].contains(x) { add(.drums,x == 5 || x == 14 ? 67 : 68,at,0.23,56+accent) }
-                    if x == 12 { add(.drums,56,at,0.19,48) }
-                    if [0,3,4,7].contains(x%8) { add(.drums,36,at,0.25,j == 0 ? 62 : 47) }
-                }
-                continue
             }
             if soft {
                 // Brush kit swirls across the head, with a soft tap on two and four.

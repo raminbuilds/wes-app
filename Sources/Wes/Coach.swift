@@ -13,8 +13,29 @@ import MusicCore
     @Published var status = ""
     @Published var root = 40
     @Published var string = 0
-    @Published var gate = -54.0
-    @Published var compensation = 0.0
+    @Published var gate = UserDefaults.standard.object(forKey:"practiceGate") as? Double ?? -54 {
+        didSet { UserDefaults.standard.set(gate,forKey:"practiceGate") }
+    }
+    @Published var compensation = UserDefaults.standard.double(forKey:"practiceTiming") {
+        didSet { UserDefaults.standard.set(compensation,forKey:"practiceTiming") }
+    }
+    struct Attempt:Codable {
+        let time:Date, context:String, report:Review
+    }
+    func history(_ id:Int)->[Attempt] {
+        guard let data = UserDefaults.standard.data(forKey:"attempts.\(id)") else { return [] }
+        return (try? JSONDecoder().decode([Attempt].self,from:data)) ?? []
+    }
+    private func rememberTake() {
+        var context = "\(Music.name(60+plan.key,octave:false)) · \(plan.bpm) bpm"
+        if [1,5].contains(plan.id) { context += " · \(plan.quality.rawValue)" }
+        if [1,2].contains(plan.id) { context += " · string \(6-bass)" }
+        if [11,12].contains(plan.id) { context += " · line \(plan.line+1)" }
+        if plan.id == 9 { context += " · rests \(plan.rests.sorted())" }
+        if plan.id == 0 { context = "Root sprint" }
+        let recent = [Attempt(time:Date(), context:context, report:result)] + Array(history(plan.id).prefix(19))
+        if let data = try? JSONEncoder().encode(recent) { UserDefaults.standard.set(data,forKey:"attempts.\(plan.id)") }
+    }
     @Published var key = 0
     @Published var bass = 0
     @Published var line = 0
@@ -105,6 +126,7 @@ import MusicCore
                 UserDefaults.standard.set(bits,forKey:"course5.\(plan.id).\(plan.id == 11 ? line : 0)")
                 status = "Take passed"
             } else { status = "Try once more" }
+            rememberTake()
             if plan.id == 12 && (attempts>=3 || result.passed) { line = Int.random(in:0..<99999); attempts=0; status += " · New call ready" }
             if let data = try? JSONEncoder().encode(result) { UserDefaults.standard.set(data,forKey:"report5.\(plan.id)") }
         }

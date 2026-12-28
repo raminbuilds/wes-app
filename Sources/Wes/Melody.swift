@@ -76,7 +76,7 @@ enum HeadFiles {
         return parts
     }
     static func single(_ line:[HeadNote]) -> Bool {
-        zip(line,line.dropFirst()).allSatisfy { $1.beat-$0.beat > 0.015 }
+        HeadNote.isMelody(line)
     }
 }
 struct MelodyPanel:View {
@@ -112,7 +112,7 @@ struct MelodyPanel:View {
             if tracks.indices.contains(track) {
                 let line = tracks[track]
                 Picker("Track",selection:$track) {
-                    ForEach(tracks.indices,id:\.self) { i in Text("\(i+1)  ·  \(tracks[i].count) notes  ·  \(HeadFiles.single(tracks[i]) ? "Single line" : "Chords")").tag(i) }
+                    ForEach(tracks.indices,id:\.self) { i in Text("\(i+1)  ·  \(tracks[i].count) notes  ·  \(HeadFiles.single(tracks[i]) ? "Single line" : "Overlapping notes")").tag(i) }
                 }
                 Text(line.prefix(10).map { Music.name($0.note+shift) }.joined(separator:"   ")).font(.code(12)).foregroundStyle(Palette.gold)
                 HStack {

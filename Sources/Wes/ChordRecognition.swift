@@ -29,7 +29,11 @@ struct ChordRecognitionView: View {
                     }.buttonStyle(ActionStyle()).disabled(result == nil)
                 }
                 if let result, let best = result.candidates.first {
-                    Text(best.name).font(.system(size: 34, weight: .bold, design: .rounded)).foregroundStyle(Palette.gold)
+                    HStack(spacing: 12) {
+                        Text(best.name).font(.system(size: 34, weight: .bold, design: .rounded)).foregroundStyle(Palette.gold)
+                        Text(result.confidence).font(.callout).padding(.horizontal,10).padding(.vertical,5)
+                            .background(Palette.raised,in:Capsule())
+                    }
                     Text("Detected notes  " + result.notes.map { note in
                             let cents = Int((result.cents[note] ?? 0).rounded())
                             return "\(Music.name(note)) \(cents >= 0 ? "+" : "")\(cents)¢"

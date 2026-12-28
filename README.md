@@ -1,4 +1,4 @@
-<img width="200" alt="Wes Logo" src="https://github.com/user-attachments/assets/e27ecb95-4424-4ae2-b2b1-5a919d5a9d00" />
+<img width="200" alt="Wes Logo" src="Resources/WesLogo.png" />
 
 # Wes · Guitar practice for Mac
 
@@ -8,7 +8,7 @@ Wes is a native macOS practice app for guitarists, with tools for ear training, 
 [Website and release instructions](https://github.com/raminbuilds/wes) ·
 [Build from source](#project)
 
-## 🎸 What Wes brings to the table
+## 🎸 Practice tools
 
 - **Tuner** with note and cents feedback.
 - **Ear trainer** with interval and fretboard exercises using guitar input.
@@ -27,6 +27,8 @@ Wes includes original practice studies. Other charts and melodies depend on mate
 3. Open Wes and allow microphone access when using guitar input.
 4. Open **Audio setup**, select your interface and choose the input channel connected to your guitar.
 
+If your active interface disconnects, Wes waits for the same device and channel when it can identify them. Recording stops on disconnect. Check the meters before starting another take. Use **Audio setup → Cancel reconnect** to switch inputs.
+
 When updating, quit Wes first and choose **Replace** when copying the new app into Applications. For the latest system requirements, see the download page.
 
 > [!NOTE]
@@ -34,19 +36,44 @@ When updating, quit Wes first and choose **Replace** when copying the new app in
 
 ## 🎵 Practice and rehearsal
 
-Use the tuner before playing, then explore ear training, chord lessons, Wes Montgomery studies, or Jazz Lock-in from the sidebar.
+Set A4 in **Audio setup**, then tune your guitar. **Ear trainer → Fretboard** lets you adjust the pitch tolerance, hear an interval and play both notes. Scoring pauses during examples. Fretboard completions count toward the current session. The other listening exercises share a saved score.
 
-In **Standards**, select a chart and adjust the ensemble, tempo, feel, and transposition. Use the mixer to mute or solo instruments. Melody playback depends on whether a chart has a reference melody attached. You can import a suitable single-note MIDI file for a chart.
+In **Jazz Lock-in → Listening settings**, measure the quiet level with muted strings. Use headphones for the timing check, count four clicks, then play one short note per click. The suggested offset includes your own timing. Apply it only if it helps. The feedback page compares recent takes with matching settings.
+
+In **Standards**, select a chart and adjust the ensemble, tempo, feel, and transposition. Use the mixer to mute or solo instruments. Choose **Standard drums** to change the kit while playing. **Follow feel** restores automatic kit selection. For straight timing, choose **Straight** in the Feel menu. Melody playback depends on whether a chart has a reference melody attached. You can import a suitable single-note MIDI file for a chart.
 
 The metronome runs independently of the band and scored exercises. Stop it before starting their count-ins.
 
 For the clearest guitar input, use a clean signal, select the correct interface channel, and use headphones to reduce sound leaking into the microphone. Use TONE3000 separately for amp monitoring.
 
+## 🎼 Import a chord chart
+
+Open **Standards → Library → Import library…**. Choose a JSON file containing one chart or an array of charts. A simple two-bar practice example follows.
+
+```json
+{
+  "title": "Two-bar practice",
+  "bars": 2,
+  "events": [
+    {"b": 0, "r": 2, "q": "m7"},
+    {"b": 4, "r": 7, "q": "7", "s": 11}
+  ]
+}
+```
+
+- `b` counts beats from zero, with four beats per bar. List events in strictly increasing order within the chart.
+- `r` is the root and optional `s` is the bass. Both use pitch classes from C = 0 through B = 11.
+- `q` must match a suffix in [ChordFormula.all](Sources/MusicCore/ChordAnalysis.swift), including any flat or sharp symbols. Use an empty string for a major triad.
+
+An imported chart takes precedence over an existing title, ignoring case. Keep a backup before replacing a library. For the melody, select a single-note track in the MIDI importer. Split overlapping parts into separate tracks first.
+
 ## 📝 Notes and local data
 
-Create notes for practice ideas, add tags and folders, and insert files or screenshots. **Record idea** captures the selected guitar input directly into a note.
+Create notes for practice ideas, add tags and folders, and insert files or screenshots. **Record idea** captures the selected guitar input directly into a note. Click the small gold play dot to listen, pause or scrub. Drag it to move the recording, or right-click to rename or export it.
 
-Wes stores its local library, melodies, notes, and attachments under:
+**Notes → Storage** lists removed attachments that are still on disk. Review the list before moving anything to the Trash. Cleanup clears Undo in the current note.
+
+Wes keeps the library, melodies, notes and attachments in this folder.
 
 ```text
 ~/Library/Application Support/Wes
@@ -61,19 +88,21 @@ You need a Mac with Xcode and its command line tools to build Wes.
 
 Open `Wes.xcodeproj` in Xcode and run the **Wes** scheme on **My Mac**. You can also use the integrated terminal in VS Code from the repository root.
 
-Run the tests:
+Use **Product → Test** in Xcode or run `swift test --build-system native -c release` for the core tests. To also check sampler playback, MIDI import, input selection and a temporary notebook, run the full local suite.
 
 ```sh
-swift test --build-system native -c release
+bash Tools/TestAll.sh
 ```
 
-Build an app for your Mac:
+These checks use offline rendering and synthetic recordings. Test actual audio input separately with your guitar and interface.
+
+Build an app for your Mac with the following command.
 
 ```sh
 bash BuildApp.sh
 ```
 
-To build one app for Apple silicon and Intel:
+For one app that runs on both Apple silicon and Intel, use the universal build.
 
 ```sh
 UNIVERSAL=1 bash BuildApp.sh
@@ -83,6 +112,13 @@ lipo -archs dist/Wes.app/Contents/MacOS/Wes
 The app is written to `dist/Wes.app`. For a universal build, check that `lipo` reports both `arm64` and `x86_64`.
 
 The build script signs the app locally. Distribution signing and Apple notarization require additional setup. The [website repository](https://github.com/raminbuilds/wes#publish-a-new-wes-version) explains how to publish a tested build.
+
+### How the app works
+
+- [Wes](Sources/Wes) contains the SwiftUI screens. Core Audio delivers the selected channel to pitch and chord analysis, the exercise coach and the optional idea recorder.
+- [MusicCore](Sources/MusicCore) handles music theory, detection, accompaniment and scoring. [Tests](Tests/MusicCoreTests) exercise it without a guitar.
+- [WesSampler](Sources/WesSampler) renders scheduled notes and metronome clicks. The Standards player sends the result through AVAudioEngine.
+- [Resources](Resources) holds the sound bank, icons, notices and app metadata. The build script and Xcode both bundle the project license.
 
 <a id="chart-format-and-credits"></a>
 ## 📄 License and third-party credits

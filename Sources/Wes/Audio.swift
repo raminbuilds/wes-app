@@ -1,15 +1,30 @@
 import SwiftUI
 import AVFoundation
+import Combine
 import CoreAudio
 import AudioToolbox
 #if canImport(MusicCore)
 import MusicCore
 #endif
 
+enum PracticeTuning {
+    static var reference:Double {
+        let value = UserDefaults.standard.double(forKey:"concertA")
+        return (430...450).contains(value) ? value : 440
+    }
+}
+
 struct InputDevice: Identifiable, Equatable {
     let id: AudioDeviceID
+    let uid: String?
     let name: String
     let channels: Int
+
+    // A Core Audio device ID may change or be recycled after unplugging.
+    func replacement(in available:[InputDevice], channel:Int) -> InputDevice? {
+        guard let uid, !uid.isEmpty, channel >= 0 else { return nil }
+        return available.first { $0.uid == uid && $0.channels > channel }
+    }
 
     static func available() -> [InputDevice] {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
@@ -35,7 +50,10 @@ struct InputDevice: Identifiable, Equatable {
             var nameSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
             let result = AudioObjectGetPropertyData(id, &nameAddress, 0, nil, &nameSize, &name)
             let displayName = result == noErr ? (name?.takeRetainedValue() as String? ?? "Audio input") : "Audio input"
-            return InputDevice(id: id, name: displayName, channels: count)
+            nameAddress.mSelector = kAudioDevicePropertyDeviceUID
+            var uid: Unmanaged<CFString>?
+            let ok = AudioObjectGetPropertyData(id, &nameAddress, 0, nil, &nameSize, &uid)
+            return InputDevice(id: id, uid: ok == noErr ? uid?.takeRetainedValue() as String? : nil, name: displayName, channels: count)
         }.sorted { $0.name < $1.name }
     }
 
@@ -58,10 +76,14 @@ final class GuitarInput: ObservableObject {
     @Published private(set) var pitch: Pitch?
     @Published private(set) var level: Double = -80
     @Published var message = ""
+    @Published var tolerance = UserDefaults.standard.object(forKey:"pitchTolerance") as? Double ?? 25 {
+        didSet { UserDefaults.standard.set(tolerance,forKey:"pitchTolerance") }
+    }
     @Published var reference: Double = 440 { didSet { chordWorker.setReference(reference) } }
     @Published private(set) var sampleRate: Double = 0
     @Published private(set) var channelLevels: [Double] = []
     @Published private(set) var chordAnalysis: ChordAnalysis?
+    let calibrationFrames = PassthroughSubject<(Double,[Double]),Never>()
     var onPracticeFrame: ((Double,[Double],Pitch?,[Int]?)->Void)?
     private let chordWorker = ChordWorker()
     func enableChordRecognition(_ enabled: Bool) {
@@ -78,16 +100,54 @@ final class GuitarInput: ObservableObject {
 
     init() { refreshDevices() }
     var selectedDevice: InputDevice? { devices.first { $0.id == deviceID } }
+    @Published private(set) var reconnecting = false
+    private var liveDevice:InputDevice?
+    private var monitor:Task<Void,Never>?
+    private var lastLevel = 0.0
+    private var retries = 0
+    private func watch() {
+        monitor?.cancel()
+        monitor = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds:1_000_000_000) } catch { return }
+                guard let self, self.running || self.reconnecting else { return }
+                self.refreshDevices()
+            }
+        }
+    }
     func refreshDevices() {
-        devices = InputDevice.available()
+        let available = InputDevice.available()
+        if devices != available { devices = available }
+        if let expected = liveDevice {
+            let same = expected.replacement(in:devices,channel:channel)
+            if running {
+                let stalled = ProcessInfo.processInfo.systemUptime - lastLevel > 3
+                if !stalled && devices.contains(expected) { return }
+                stop()
+                guard expected.uid?.isEmpty == false else { message = "Input disconnected. Choose the device again."; deviceID = 0; return }
+                reconnecting = true
+                liveDevice = expected
+                deviceID = 0
+                message = "Waiting for \(expected.name) · Input \(channel+1)."
+                watch()
+                return
+            }
+            guard reconnecting, let same else { return }
+            if retries >= 3 { stop(); message = "Input could not recover. Select your device and start again."; return }
+            retries += 1
+            deviceID = same.id
+            generation = UUID()
+            openCapture(generation)
+            return
+        }
         if !devices.contains(where: { $0.id == deviceID && $0.channels > channel }) {
-            if running { stop(); message = "Input changed. Select your channel and start again." }
             let saved = UserDefaults.standard.string(forKey: "selectedAudioDevice")
-            let preferred = devices.first(where: { $0.name == saved })
-                ?? devices.first(where: { $0.name.localizedCaseInsensitiveContains("Scarlett") })
+            let savedID = UserDefaults.standard.string(forKey: "selectedAudioUID")
+            let remembered = devices.first { savedID != nil ? $0.uid == savedID : $0.name == saved }
+            let preferred = remembered ?? devices.first(where: { $0.name.localizedCaseInsensitiveContains("Scarlett") })
                 ?? devices.first(where: { $0.id == InputDevice.defaultID() }) ?? devices.first
             deviceID = preferred?.id ?? 0
-            let savedChannel = preferred?.name == saved ? UserDefaults.standard.integer(forKey: "selectedAudioChannel") : 0
+            let savedChannel = remembered != nil ? UserDefaults.standard.integer(forKey: "selectedAudioChannel") : 0
             channel = min(max(0, savedChannel), max(0, (preferred?.channels ?? 1)-1))
         }
     }
@@ -112,12 +172,15 @@ final class GuitarInput: ObservableObject {
     }
     private func saveSelection() {
         if let name = selectedDevice?.name {
+            UserDefaults.standard.set(selectedDevice?.uid, forKey:"selectedAudioUID")
             UserDefaults.standard.set(name, forKey: "selectedAudioDevice")
             UserDefaults.standard.set(channel, forKey: "selectedAudioChannel")
         }
     }
     func start() {
-        guard !running else { return }
+        guard !running, !reconnecting else { return }
+        retries = 0
+        if selectedDevice == nil { refreshDevices() }
         message = ""
         let token = UUID()
         generation = token
@@ -136,8 +199,7 @@ final class GuitarInput: ObservableObject {
         }
     }
     private func openCapture(_ token: UUID) {
-        refreshDevices()
-        guard let device = selectedDevice else {
+        guard let device = selectedDevice, InputDevice.available().contains(device) else {
             message = "No input found. Connect your interface and refresh devices."; return
         }
         let queue = analysis
@@ -147,13 +209,16 @@ final class GuitarInput: ObservableObject {
                 onLevels: { [weak self] levels in
                     Task { @MainActor in
                         guard let self, self.generation == token else { return }
+                        self.lastLevel = ProcessInfo.processInfo.systemUptime
+                        self.retries = 0
+                        if self.message.hasPrefix("Input render error") { self.message = "" }
                         self.channelLevels = levels
                         if levels.indices.contains(self.channel) { self.level = levels[self.channel] }
                     }
                 }, onError: { [weak self] status in
                     Task { @MainActor in
                         guard let self, self.generation == token else { return }
-                        self.message = "Input render error \(status). Stop and restart input, or refresh the device list."
+                        self.message = "Input render error \(status). Checking the connection…"
                     }
                 }) { [weak self] samples, rate in
                 let timestamp = ProcessInfo.processInfo.systemUptime
@@ -174,6 +239,7 @@ final class GuitarInput: ObservableObject {
                         guard let self, self.generation == token else { return }
                         self.receive(frequency, db: db, token: token)
                         if let result = chord { self.chordAnalysis = result.value }
+                        self.calibrationFrames.send((timestamp,envelope))
                         self.onPracticeFrame?(timestamp,envelope,self.pitch,chord.map { $0.value?.notes ?? [] })
                     }
                 }
@@ -182,7 +248,13 @@ final class GuitarInput: ObservableObject {
             capture = source
             sampleRate = source.sampleRate
             received = false
+            liveDevice = device
+            reconnecting = false
+            lastLevel = ProcessInfo.processInfo.systemUptime
+            saveSelection()
+            message = ""
             running = true
+            watch()
             Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
                 guard let self, self.generation == token, self.running, !self.received else { return }
@@ -202,6 +274,11 @@ final class GuitarInput: ObservableObject {
         pitch = Music.pitch(history.sorted()[history.count / 2], reference: reference)
     }
     func stop() {
+        monitor?.cancel()
+        monitor = nil
+        if reconnecting { message = "" }
+        liveDevice = nil
+        reconnecting = false
         beforeInputStops?()
         generation = UUID()
         capture?.stop()
@@ -221,9 +298,11 @@ final class TonePlayer: ObservableObject {
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
     @Published var error: String?
+    @Published private(set) var demonstrating = false
+    private var demonstration = UUID()
 
     // Each note has an independent plucked-string envelope. Notes can be blocked or arpeggiated.
-    func play(_ notes: [Int], arpeggiate: Bool = false, reference: Double = 440) {
+    func play(_ notes: [Int], arpeggiate: Bool = false, reference: Double = PracticeTuning.reference) {
         guard !notes.isEmpty else { return }
         do {
             if engine == nil {
@@ -262,12 +341,24 @@ final class TonePlayer: ObservableObject {
                 }
                 samples[i] = Float(value * 0.65 / sqrt(Double(notes.count)))
             }
-            player.scheduleBuffer(buffer)
+            let token = UUID()
+            demonstration = token
+            demonstrating = true
+            player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                // Leave room for the input analysis window and speaker decay.
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 260_000_000)
+                    guard self?.demonstration == token else { return }
+                    self?.demonstrating = false
+                }
+            }
             player.play()
             error = nil
         } catch { self.error = "Playback could not start: \(error.localizedDescription)" }
     }
     func stop() {
+        demonstration = UUID()
+        demonstrating = false
         player?.stop()
         engine?.stop()
         player = nil

@@ -44,6 +44,52 @@ struct NotebookEntry:Identifiable,Codable {
         let n = NotebookEntry(folder:folder)
         entries.insert(n,at:0); selected = n.id; edit(n.id){ _ in }
     }
+    struct Storage {
+        var linked = 0, skipped = 0
+        var total:Int64 = 0, unused:Int64 = 0
+        var folders:Set<URL> = []
+        var files:[String] = []
+    }
+    /// Keep removed media available for Undo until the user explicitly reviews it.
+    func storage() -> Storage {
+        let fm = FileManager.default
+        var report = Storage()
+        for entry in entries {
+            let dir = assets(entry.id)
+            guard fm.fileExists(atPath:dir.path) else { continue }
+            guard dir.resolvingSymlinksInPath().standardizedFileURL.path == dir.standardizedFileURL.path,
+                  let saved = try? JSONDecoder().decode(NotebookEntry.self,from:Data(contentsOf:file(entry.id))),
+                  saved.id == entry.id, saved.media == entry.media, saved.body == entry.body,
+                  let folders = try? fm.contentsOfDirectory(at:dir,includingPropertiesForKeys:nil) else {
+                report.skipped += 1; continue
+            }
+            let inUse = Set((saved.media ?? []).map(\.folder))
+            for folder in folders {
+                guard let id = UUID(uuidString:folder.lastPathComponent),
+                      let flags = try? folder.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey]),
+                      flags.isDirectory == true, flags.isSymbolicLink == false,
+                      let children = try? fm.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil),
+                      children.count == 1, let url = children.first,
+                      let info = try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),
+                      info.isRegularFile == true, info.isSymbolicLink == false, let bytes = info.fileSize
+                else { report.skipped += 1; continue }
+                report.total += Int64(bytes)
+                if inUse.contains(id) { report.linked += 1; continue }
+                report.unused += Int64(bytes)
+                report.folders.insert(folder)
+                report.files.append((entry.title.isEmpty ? "Untitled" : entry.title)+"  ·  "+url.lastPathComponent)
+            }
+        }
+        return report
+    }
+    func trashUnused(_ reviewed:Storage) throws {
+        let current = storage()
+        guard current.folders == reviewed.folders && current.files.sorted() == reviewed.files.sorted() &&
+              current.unused == reviewed.unused else { throw CocoaError(.fileWriteFileExists) }
+        for folder in current.folders {
+            try FileManager.default.trashItem(at:folder,resultingItemURL:nil)
+        }
+    }
     func remove(_ id:UUID) {
         do {
             try FileManager.default.trashItem(at:file(id),resultingItemURL:nil)
@@ -135,6 +181,7 @@ struct NotesPage:View {
     @Binding var setup:Bool
     @StateObject private var session = IdeaSession()
     @StateObject private var tools = TypeTools()
+    @State private var storageOpen = false
     @State private var query = ""
     @State private var folder = ""
     @State private var move = false
@@ -146,7 +193,9 @@ struct NotesPage:View {
             HStack {
                 Text("Notes").font(.display(36))
                 Spacer()
-                Text("Saved on this Mac").font(.callout).foregroundStyle(Palette.muted)
+                Button("Storage") { storageOpen=true }.buttonStyle(ActionStyle())
+                    .disabled(session.recording || session.waiting || !store.error.isEmpty)
+                    .sheet(isPresented:$storageOpen) { NotebookStorage(store:store,tools:tools) }
                 Button("New note") { session.stop(); query = ""; tag = ""; store.add(current?.folder ?? "Notebook") }.buttonStyle(ActionStyle(prominent:true)).keyboardShortcut("n",modifiers:[.command,.shift])
             }
             if !store.error.isEmpty { HStack { Text(store.error).foregroundStyle(Palette.amber); Button("Dismiss"){store.error=""} } }
@@ -239,5 +288,46 @@ struct NotesPage:View {
             Text((n.media ?? []).isEmpty ? "Drop a file here or paste a screenshot with ⌘V." : "Drag to move  ·  Click audio to play  ·  Right-click for options")
                 .font(.caption).foregroundStyle(Palette.muted).padding(.top,9)
         }.padding(19).framed()
+    }
+}
+
+private struct NotebookStorage:View {
+    @ObservedObject var store:Notebook
+    let tools:TypeTools
+    @Environment(\.dismiss) private var dismiss
+    @State private var report = Notebook.Storage()
+    @State private var confirmed = false
+    @State private var problem = ""
+    func size(_ bytes:Int64)->String { ByteCountFormatter.string(fromByteCount:bytes,countStyle:.file) }
+    var body:some View {
+        VStack(alignment:.leading, spacing:14) {
+            Text("Note attachments").font(.display(28))
+            Text("\(report.linked) linked · \(report.files.count) unused · \(size(report.total)) on this Mac")
+            Text("Removed attachments stay on disk for Undo. Moving them to the Trash clears Undo in the current note.").foregroundStyle(Palette.muted)
+            if report.skipped > 0 { Text("Some folders couldn’t be verified and were skipped.").foregroundStyle(Palette.amber) }
+            if !problem.isEmpty { Text(problem).foregroundStyle(Palette.amber) }
+            if !report.files.isEmpty {
+                ScrollView {
+                    VStack(alignment:.leading) {
+                        ForEach(Array(report.files.sorted().enumerated()),id:\.offset) { item in Text(item.element) }
+                    }.frame(maxWidth:.infinity,alignment:.leading)
+                }.frame(maxHeight:155)
+            }
+            HStack {
+                Button("Move unused files to Trash · "+size(report.unused)) { confirmed=true }.disabled(report.files.isEmpty)
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }.padding(24).frame(width:500).onAppear {report=store.storage()}
+        .alert("Move \(report.files.count) unused attachments to the Trash?",isPresented:$confirmed) {
+            Button("Cancel",role:.cancel){}
+            Button("Move to Trash",role:.destructive) {
+                tools.manuscript?.stopPlayback()
+                tools.view?.undoManager?.removeAllActions()
+                do { try store.trashUnused(report); problem="" }
+                catch { problem="Couldn’t finish cleanup. Review the refreshed list before retrying." }
+                report=store.storage()
+            }
+        }
     }
 }

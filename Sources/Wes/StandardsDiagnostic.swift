@@ -1,14 +1,65 @@
 import Foundation
 import AVFoundation
+#if canImport(WesSampler)
+import WesSampler
+#endif
 #if canImport(MusicCore)
 import MusicCore
 #endif
 
 @MainActor enum StandardsDiagnostic {
+    // Repeat the same kick/snare figure without restarting the sampler or the clock.
+    private static func checkLiveKit() throws {
+        let bank = Bundle.main.url(forResource:"GeneralUser-GS",withExtension:"sf2") ??
+            URL(fileURLWithPath:"Resources/GeneralUser-GS.sf2")
+        guard let synth = ws_create(bank.path) else {throw StudioError.bank}
+        defer {ws_free(synth)}
+        ws_gain(synth,4,1,0)
+        let hits = (0..<4).flatMap { beat -> [WSEvent] in
+            [36,38].map { WSEvent(beat:Double(beat),part:4,pitch:Int32($0),velocity:95) }
+        }
+        guard ws_play(synth,hits,Int32(hits.count),0,0,4,0,120) != 0 else {throw StudioError.audio}
+        func render(_ index:Int) throws -> [Float] {
+            let program = BandPart.drums.patches[index].program
+            guard ws_patch(synth,4,128,Int32(program)) != 0 else {throw StudioError.bank}
+            var l = [Float](repeating:0,count:22050), r = l
+            ws_render(synth,&l,&r,22050)
+            return Array(l[900..<9000])
+        }
+        let jazz = try render(0), standard = try render(Groove.straight.defaultKit), back = try render(0)
+        func distance(_ other:[Float])->Float { zip(jazz,other).reduce(Float(0)) { $0 + abs($1.0-$1.1) } }
+        guard distance(standard)>1, distance(back)<distance(standard)*0.1, abs(ws_position(synth)-3)<0.001 else {
+            throw StudioError.diagnostic("Live drum kit switch failed")
+        }
+        print("Live Jazz → Standard → Jazz kit change passed")
+    }
+    private static func checkTuning() throws {
+        let bank = Bundle.main.url(forResource:"GeneralUser-GS",withExtension:"sf2") ??
+            URL(fileURLWithPath:"Resources/GeneralUser-GS.sf2")
+        guard let synth = ws_create(bank.path) else { throw StudioError.bank }
+        defer { ws_free(synth) }
+        ws_gain(synth,0,0.6,0)
+        var left = [Float](repeating:0,count:16384), right = left
+        var attack = WSEvent(beat:0,part:0,pitch:69,velocity:88)
+        var ratio:Double?
+        for hz in [440.0,432,448,440] {
+            ws_reference(synth,hz)
+            guard ws_play(synth,&attack,1,0,0,4,0,120) != 0 else { throw StudioError.audio }
+            ws_render(synth,&left,&right,16384)
+            guard let pitch = PitchDetector.detect(Array(left.suffix(8192)),sampleRate:44100),
+                  abs(pitch-hz)<6 else { throw StudioError.diagnostic("Missing A4 during tuning check") }
+            let scale = pitch/hz
+            if let ratio, abs(scale-ratio)>0.004 { throw StudioError.diagnostic("Sampled reference pitch did not follow A4") }
+            ratio = scale
+        }
+        print("Sampler followed reference changes and returned to A440")
+    }
     static func runIfRequested() {
         guard CommandLine.arguments.contains("--standards-check") else { return }
         do {
             try BandRig.checkAudio()
+            try checkLiveKit()
+            try checkTuning()
             // Two isolated test notes separated by a rest at 96 ticks per quarter.
             let midi = Data([77,84,104,100,0,0,0,6,0,0,0,1,0,96,77,84,114,107,0,0,0,20,
                              48,144,60,76,48,128,60,0,96,144,64,68,96,128,64,0,0,255,47,0])
@@ -20,7 +71,7 @@ import MusicCore
             guard lines.count == 1,lines[0].map(\.note) == [60,64],lines[0].map(\.beat) == [0.5,2],
                   lines[0].map(\.length) == [0.5,1] else { throw StudioError.diagnostic("MIDI timing check failed") }
             print("MIDI note, duration and timing checks passed")
-            for url in [SongBook.cache] + SongBook.previous where FileManager.default.fileExists(atPath:url.path) {
+            for url in [SongBook.cache] + SongBook.previous where CommandLine.arguments.contains("--check-local-library") && FileManager.default.fileExists(atPath:url.path) {
                 let items = try SongBook.read(url)
                 print("Read \(items.count) valid local charts")
                 break
@@ -96,7 +147,7 @@ import MusicCore
             rig.stop()
             for style in Groove.allCases {
                 mix = Mix(); mix.voices(BandPart.allCases)
-                try rig.load(.drums,patch:style == .ballad ? 1 : 0)
+                try rig.load(.drums,patch:style.defaultKit)
                 rig.apply(mix); rig.engine.reset()
                 let music = BandArrangement(chart:chart,bars:0..<2,shift:0,groove:style,bpm:120,countIn:true)
                 try rig.start(music,from:0,repeatSection:true)
@@ -118,7 +169,7 @@ import MusicCore
                 try rig.engine.start()
                 _ = try measure(2)
                 let feel = CommandLine.arguments.contains("--brushes") ? Groove.ballad : Groove.bossa
-                try rig.load(.drums,patch:feel == .ballad ? 1 : 0)
+                try rig.load(.drums,patch:feel.defaultKit)
                 rig.apply(mix)
                 let arrangement = BandArrangement(chart:demo,bars:0..<8,shift:0,groove:feel,bpm:feel == .ballad ? 72 : 120,countIn:false)
                 var settings = buffer.format.settings
