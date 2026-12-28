@@ -14,5 +14,12 @@ jobs:
       - name: Check universal bundle
         run: |
           UNIVERSAL=1 bash BuildApp.sh
-          lipo -verify_arch arm64 x86_64 dist/Wes.app/Contents/MacOS/Wes
+          archs="$(lipo -archs dist/Wes.app/Contents/MacOS/Wes)"
+          echo "Built architectures: $archs"
+          for arch in arm64 x86_64; do
+            if ! echo "$archs" | grep -qw "$arch"; then
+              echo "::error::Wes is missing the $arch architecture"
+              exit 1
+            fi
+          done
           cmp LICENSE dist/Wes.app/Contents/Resources/LICENSE
